@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Astro Kernel Builder <build@astro.local>
+Date: Sat, 19 Dec 2026 06:44:12 -0500
+Subject: [PATCH 7/8] module: optional tolerance for va_list symbol CRC
+ mismatches
+
+Add CONFIG_MODVERSIONS_VALIST_COMPAT (default n). When enabled, a CRC mismatch
+is accepted only for a fixed list of exported symbols whose prototype contains
+a va_list, and every use is logged with both CRCs. All other symbols are still
+checked. This is a safety net in case vendor modules were built with a
+<stdarg.h> whose typedef order differs from scripts/genksyms/compat/stdarg.h;
+the log line also reveals the CRC the vendor module expects.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3vZ1tYFNa5oV6RmuysAPt
+---
+ init/Kconfig    | 17 +++++++++++++++++
+ kernel/module.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 55 insertions(+)
+
+diff --git a/init/Kconfig b/init/Kconfig
+index 601c87d7..daadb44f 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -2186,6 +2186,23 @@ config MODVERSIONS
+ 	  make them incompatible with the kernel you are running.  If
+ 	  unsure, say N.
+ 
++config MODVERSIONS_VALIST_COMPAT
++	bool "Tolerate va_list CRC differences from modules built by another compiler"
++	depends on MODVERSIONS
++	default n
++	help
++	  genksyms cannot parse __builtin_va_list, so the CRC it computes for
++	  exported functions that take a va_list (vsnprintf, vprintk,
++	  seq_vprintf, ...) depends on the compiler's <stdarg.h> rather than on
++	  the ABI. Prebuilt vendor modules compiled with a different compiler
++	  than this kernel can then be refused with "disagrees about version
++	  of symbol vsnprintf" although they are compatible.
++
++	  Say Y to accept a CRC mismatch for that fixed list of symbols only
++	  (each use is logged with both CRCs). Every other symbol is still
++	  checked. The preferred fix is to make the CRCs match, see
++	  scripts/genksyms/compat/stdarg.h. If unsure, say N.
++
+ config MODULE_SRCVERSION_ALL
+ 	bool "Source checksum for all modules"
+ 	help
+diff --git a/kernel/module.c b/kernel/module.c
+index 5eb3bf76..1b3f81dc 100644
+--- a/kernel/module.c
++++ b/kernel/module.c
+@@ -1270,6 +1270,36 @@ static unsigned long maybe_relocated(unsigned long crc,
+ 	return crc;
+ }
+ 
++#ifdef CONFIG_MODVERSIONS_VALIST_COMPAT
++/*
++ * Exported symbols whose prototype contains a va_list (directly or through
++ * struct va_format). genksyms cannot parse __builtin_va_list, so the CRC it
++ * computes for them depends on the compiler's <stdarg.h> and not on the ABI,
++ * which has not changed. Vendor modules built by another compiler can
++ * therefore carry a different CRC for exactly these symbols.
++ *
++ * Only these names are tolerated, and every use is logged with both CRCs.
++ */
++static const char * const valist_compat_syms[] = {
++	"__ftrace_vbprintk", "__ftrace_vprintk", "dev_vprintk_emit",
++	"device_create_vargs", "devm_kvasprintf", "kvasprintf",
++	"kvasprintf_const", "seq_vprintf", "trace_seq_vprintf",
++	"trace_vbprintk", "trace_vprintk", "vbin_printf", "vprintk",
++	"vprintk_default", "vprintk_emit", "vscnprintf", "vsnprintf",
++	"vsprintf", "vsscanf", "xhci_dbg_trace",
++};
++
++static bool valist_compat_sym(const char *name)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(valist_compat_syms); i++)
++		if (!strcmp(name, valist_compat_syms[i]))
++			return true;
++	return false;
++}
++#endif /* CONFIG_MODVERSIONS_VALIST_COMPAT */
++
+ static int check_version(Elf_Shdr *sechdrs,
+ 			 unsigned int versindex,
+ 			 const char *symname,
+@@ -1300,6 +1330,14 @@ static int check_version(Elf_Shdr *sechdrs,
+ 			return 1;
+ 		pr_debug("Found checksum %lX vs module %lX\n",
+ 		       maybe_relocated(*crc, crc_owner), versions[i].crc);
++#ifdef CONFIG_MODVERSIONS_VALIST_COMPAT
++		if (valist_compat_sym(symname)) {
++			pr_info("%s: va_list compat: accepting CRC %lx (kernel has %lx) for %s\n",
++				mod->name, versions[i].crc,
++				maybe_relocated(*crc, crc_owner), symname);
++			return 1;
++		}
++#endif
+ 		goto bad_version;
+ 	}
+ 

@@ -1,0 +1,73 @@
+EQUIVALENCIA DE HASHES DEL HISTORIAL GIT
+========================================
+
+Por que existe este archivo
+---------------------------
+El repositorio de trabajo original (/root/build/kernel-astro-v12 en la maquina de compilacion) era un
+clon SUPERFICIAL (shallow) del repositorio de Motorola (MotorolaMobilityLLC/kernel-msm): solo conservaba los
+commits que Motorola marco con dos etiquetas, cortados en dos "raices" (.git/shallow). Un repositorio
+superficial no se puede subir de forma fiable a un repositorio vacio de GitHub, y traer la historia completa
+de Motorola (cientos de miles de commits) no era viable. Por eso, en la COPIA de publicacion:
+
+  * se convirtieron en raices reales (commits sin padre) los dos commits que estaban en el limite superficial;
+  * se reescribieron los 10 commits y las 2 etiquetas anotadas para que apunten a esos padres ya normales.
+
+El repositorio original NO se modifico ni se borro.
+
+Que cambio y que NO cambio
+--------------------------
+Cambio: el identificador (hash) de cada commit y de cada objeto de etiqueta. Es inevitable: el hash incluye al
+padre, y se corrigio el "padre" de las dos raices (el archivo .git/shallow dejo de existir).
+NO cambio, comprobado para los 10 commits comparando el repositorio original con la copia:
+  * el arbol de archivos (hash del tree)           -> identico
+  * autor (nombre, correo, fecha)                  -> identico
+  * quien lo registro (committer, fecha)           -> identico
+  * mensaje completo del commit                    -> identico
+Las etiquetas anotadas conservan su mensaje y su autor (Marcelo Bissaro) y fechas.
+
+Como comprobarlo tu mismo (si conservas el repositorio original):
+  git -C <original> rev-parse <hash_antiguo>^{tree}
+  git -C <publicado> rev-parse <hash_nuevo>^{tree}      # deben dar el mismo valor
+
+Tabla (orden cronologico por fecha de autor). Hash de 12 caracteres.
+
+fecha autor  hash antiguo  hash nuevo    tree (igual)  autor / asunto
+-----------  ------------  ------------  ------------  ----------------------------------------
+2021-07-02   183e0b70a075  b922aa38dcca  a38b314714e6  Jeevitha Jayanth / Configure Compute DSP as secure for Olson R
+2022-02-09   5f40e7777c3b  21555cbab7ba  540fce8b10db  Greg Kroah-Hartman / usb: gadget: rndis: check size of RNDIS_MSG_SET command
+2026-12-08   e55e6b4d921f  2122db19e237  51c6621b180f  Astro Kernel Builder / arm64: astro: Add KernelSU-Next v3.4.0-legacy + Clang 18 fixes
+2026-12-08   0c137c16330a  207e49fcbb0b  7dc64857f1c6  Astro Kernel Builder / Add .gitignore and README for GitHub
+2026-12-17   b8f9c74c6739  8f5169412339  0473c2d75268  Astro Kernel Builder / v10 state (base for v11): AVC flood fix, RTIC/LLD fixes, KSU exec/read hooks, seccomp GENKSYMS guard
+2026-12-17   c81230e20a40  38416c5afebb  818da69f6d82  Astro Kernel Builder / Sync with Motorola tag MMI-RPLS31.Q2-63-10-2-9 (installed firmware build)
+2026-12-17   c08ecb9f1fef  9a221b37fd55  e930412dd02a  Astro Kernel Builder / soc: qcom: add built-in fallback producer of the Motorola unit-info SMEM record
+2026-12-19   0fde8335593e  bcd7e4cef418  e4cd50813089  Astro Kernel Builder / kbuild: genksyms: keep the pre-Clang-18 va_list typedef order
+2026-12-19   2f1ddeb645e0  a37c142b17e2  4a910a5b60f2  Astro Kernel Builder / module: optional tolerance for va_list symbol CRC mismatches
+2026-12-19   2a13f75c01bb  48bfbfa0880f  0e07732dc573  Astro Kernel Builder / selinux: let init exec ksud under nosuid /data (KernelSU is_ksu_transition)
+
+Notas:
+  * 183e0b70 -> b922aa38 es la raiz del tag MMI-RPLS31.Q2-63-10-2-4.
+  * 5f40e777 -> 21555cba es la raiz del tag MMI-RPLS31.Q2-63-10-2-9; solo se alcanza desde esa etiqueta
+    (no esta en la historia de ninguna rama; lleva el arbol completo del tag -9).
+  * El primer commit del proyecto (e55e6b4d -> 2122db19) dice que KernelSU-Next se anadio "como submodulo". No es
+    exacto: era un clon anidado sin registrar (no habia .gitmodules). El mensaje se conserva tal como fue escrito;
+    en esta publicacion KernelSU-Next esta incluido como archivos normales (commit "KernelSU-Next: vendor ...").
+
+Etiquetas (tags) anotadas
+
+  antes : MMI-RPLS31.Q2-63-10-2-4 d7b37b2a031af723c39c85bc49237acfb6076148 tagger=Marcelo Bissaro 2022-03-25 14:55:33 -0500 subj="Astro push for Android 11"
+  antes : MMI-RPLS31.Q2-63-10-2-9 4239b6da76344c6c361d6d4bc0f1a16ef3704394 tagger=Marcelo Bissaro 2023-06-26 17:27:54 -0500 subj="Astro push for Android 11"
+
+  ahora : MMI-RPLS31.Q2-63-10-2-4 objeto-de-etiqueta=0038d19e -> commit=b922aa38 tagger=Marcelo Bissaro 2022-03-25
+  ahora : MMI-RPLS31.Q2-63-10-2-9 objeto-de-etiqueta=8eabdf21 -> commit=21555cba tagger=Marcelo Bissaro 2023-06-26
+
+Ramas del repositorio de trabajo ANTES de la publicacion
+
+   experimental -> 2a13f75c01bb
+   v11-test -> c08ecb9f1fef
+   v12-test -> 2f1ddeb645e0
+   v13-test -> 2a13f75c01bb
+   v14 -> 2a13f75c01bb
+
+Ramas en este repositorio: ver SOURCE_AUDIT.md, seccion "Historial git" (se aniadieron 'main' y se sustituyo
+la rama 'v14' por la etiqueta 'v14'; v11-test, v12-test y v13-test se conservan sin cambios de contenido).
+

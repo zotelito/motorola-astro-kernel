@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Astro Kernel Builder <build@astro.local>
+Date: Sat, 19 Dec 2026 19:22:11 -0500
+Subject: [PATCH 8/8] selinux: let init exec ksud under nosuid /data (KernelSU
+ is_ksu_transition)
+
+/data is mounted nosuid. On this 4.9 tree check_nnp_nosuid() only allows
+domain transitions under nosuid/NNP to *bounded* types, so the exec of
+/data/adb/ksud by init into u:r:ksu:s0 (the injected rc actions for
+post-fs-data, services and boot-completed) fails with EACCES and the audit
+record "op=security_bounded_transition seresult=denied oldcontext=u:r:init:s0
+newcontext=u:r:ksu:s0" (seen three times per boot).  As a result ksud never
+ran its boot stages on a full reboot: pending module updates/removals were not
+applied, module scripts and the metamodule mount did not run, and the kernel
+never got the services/boot_complete events.  An emulated soft reboot runs the
+stages inside ksud itself, so it was unaffected.
+
+Call KernelSU's is_ksu_transition() (already built in, KernelSU/kernel/
+selinux/selinux.c, kernels <= 4.19) from check_nnp_nosuid(); it only accepts
+init -> ksu.  SELinux stays enforcing; no other transition is relaxed.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3vZ1tYFNa5oV6RmuysAPt
+---
+ security/selinux/hooks.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 5e906378..9d12f80a 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -2298,6 +2298,18 @@ static u32 ptrace_parent_sid(struct task_struct *task)
+ 	return sid;
+ }
+ 
++#ifdef CONFIG_KSU
++/*
++ * KernelSU(-Next), legacy kernels: /data is mounted nosuid, so without this
++ * the exec of /data/adb/ksud by init into the ksu domain (the injected
++ * "on post-fs-data / nonencrypted / boot_completed" actions) is rejected by
++ * the bounded-transition rule below and ksud never runs its boot stages.
++ * Defined in KernelSU/kernel/selinux/selinux.c; only init -> ksu is allowed.
++ */
++extern bool is_ksu_transition(const struct task_security_struct *old_tsec,
++			      const struct task_security_struct *new_tsec);
++#endif
++
+ static int check_nnp_nosuid(const struct linux_binprm *bprm,
+ 			    const struct task_security_struct *old_tsec,
+ 			    const struct task_security_struct *new_tsec)
+@@ -2312,6 +2324,11 @@ static int check_nnp_nosuid(const struct linux_binprm *bprm,
+ 	if (new_tsec->sid == old_tsec->sid)
+ 		return 0; /* No change in credentials */
+ 
++#ifdef CONFIG_KSU
++	if (is_ksu_transition(old_tsec, new_tsec))
++		return 0;
++#endif
++
+ 	/*
+ 	 * The only transitions we permit under NNP or nosuid
+ 	 * are transitions to bounded SIDs, i.e. SIDs that are

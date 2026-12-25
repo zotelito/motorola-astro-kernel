@@ -1,0 +1,8 @@
+*.c   diff=cpp
+*.h   diff=cpp
+
+# astro-recompiled: scripts del proyecto siempre con fin de linea LF
+/build.sh        text eol=lf
+/astro/**/*.sh   text eol=lf
+# los parches conservan sus bytes exactos (espacios finales, etc.)
+/astro/patches/** -text

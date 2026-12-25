@@ -1,0 +1,60 @@
+# Inventario de archivos rastreados (git ls-files)
+
+Total de archivos: 61311
+Total de bytes   : 727262175
+
+directorio de primer nivel      archivos       MiB
+drivers                            23488     410.4
+arch                               18026     101.7
+fs                                  1859      34.1
+sound                               1928      29.7
+include                             4791      28.4
+net                                 1719      24.7
+Documentation                       5390      24.1
+tools                               1900       8.4
+kernel                               373       7.4
+firmware                             151       5.6
+lib                                  321       3.4
+mm                                   113       3.2
+crypto                               155       3.1
+scripts                              315       2.7
+security                             194       2.0
+block                                 80       1.0
+astro                                 29       0.9
+(raiz)                                38       0.8
+KernelSU                             152       0.8
+samples                              150       0.5
+virt                                  33       0.3
+ipc                                   14       0.2
+init                                  14       0.2
+usr                                    5       0.0
+certs                                  6       0.0
+techpack                               5       0.0
+
+Extensiones (las 25 con mas archivos)
+extension                       archivos       MiB
+.c                                 25262     464.2
+.h                                 19750     154.5
+.txt                                4024      17.8
+Makefile                            2481       1.7
+.dts                                1690       5.9
+.dtsi                               1530      11.4
+.S                                  1450      10.0
+Kconfig                             1342       4.8
+.rst                                 547       2.4
+.gitignore                           184       0.0
+.sh                                  159       0.4
+Kbuild                               153       0.1
+.ihex                                109       4.5
+README                                60       0.3
+.py                                   58       0.5
+.cocci                                58       0.1
+TODO                                  54       0.0
+Build                                 52       0.0
+00-INDEX                              48       0.1
+.boot                                 46       0.0
+.pl                                   37       0.8
+.config                               37       0.0
+.tc                                   37       0.0
+Platform                              35       0.0
+.debug                                31       0.2

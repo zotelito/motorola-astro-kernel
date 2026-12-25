@@ -1,0 +1,307 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Astro Kernel Builder <build@astro.local>
+Date: Thu, 17 Dec 2026 11:36:37 -0500
+Subject: [PATCH 3/8] v10 state (base for v11): AVC flood fix, RTIC/LLD fixes,
+ KSU exec/read hooks, seccomp GENKSYMS guard
+
+Snapshot of the working tree used to build and release v10 (tracked-file
+modifications only; the nested KernelSU/ checkout is kept out of this repo
+and its local modifications are saved in /root/build/v10-ref/).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3vZ1tYFNa5oV6RmuysAPt
+---
+ arch/arm64/Kconfig                | 15 ++++++++++++-
+ arch/arm64/Makefile               |  5 +++--
+ arch/arm64/boot/dts/qcom/Makefile | 19 +++++++++++++----
+ fs/exec.c                         | 35 +++++++++++++++++++------------
+ fs/read_write.c                   |  5 ++---
+ include/linux/seccomp.h           |  8 +++++++
+ init/Kconfig                      |  4 +++-
+ scripts/link-vmlinux.sh           |  7 +++----
+ security/selinux/hooks.c          |  7 ++++++-
+ security/selinux/ss/services.c    | 25 +++++++++++++++++++++-
+ 10 files changed, 100 insertions(+), 30 deletions(-)
+
+diff --git a/arch/arm64/Kconfig b/arch/arm64/Kconfig
+index bca2c3c1..862b1496 100644
+--- a/arch/arm64/Kconfig
++++ b/arch/arm64/Kconfig
+@@ -1045,9 +1045,22 @@ config ARM64_MODULE_CMODEL_LARGE
+ 	bool
+ 
+ config ARM64_MODULE_PLTS
+-	bool
++	bool "Use PLTs to allow module memory to spill over into vmalloc area"
++	depends on MODULES
+ 	select ARM64_MODULE_CMODEL_LARGE
+ 	select HAVE_MOD_ARCH_SPECIFIC
++	help
++	  Allocate PLTs when loading modules so that jumps and calls whose
++	  targets are too far away for their relative offsets to be encoded
++	  in the instructions themselves can be bounced via veneers in the
++	  module's PLT.  This allows modules to be allocated in the generic
++	  vmalloc area after the dedicated module memory area has been
++	  exhausted.
++
++	  Normally this is only selected by RANDOMIZE_BASE.  It is user
++	  selectable here because it changes the layout of struct module
++	  (module_layout CRC), and prebuilt vendor modules built with KASLR
++	  enabled will only load if it matches.
+ 
+ config RELOCATABLE
+ 	bool
+diff --git a/arch/arm64/Makefile b/arch/arm64/Makefile
+index ba7b78de..b44dd7df 100644
+--- a/arch/arm64/Makefile
++++ b/arch/arm64/Makefile
+@@ -143,8 +143,9 @@ endif
+ KBUILD_DTBS	:= dtbs
+ 
+ ifeq ($(CONFIG_BUILD_ARM64_DT_OVERLAY),y)
+-# -@ requires dtc >= 1.5.0; skip if not supported
+-export DTC_FLAGS :=
++# -@ generates __symbols__ so the bootloader can apply the stock dtbo overlays.
++# The in-tree dtc is too old for it: build with DTC_EXT=<path to AOSP dtc>.
++export DTC_FLAGS := -@
+ endif
+ 
+ all:	$(KBUILD_IMAGE) $(KBUILD_DTBS)
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 0d04ed6d..f0a24b01 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -4,10 +4,21 @@ ifneq ($(CONFIG_BUILD_ARM64_DT_OVERLAY),y)
+ $(error Moto DT w/o overlay is undefined!!!)
+ endif
+ 
+-# Motorola Device Trees - overlays disabled (require dtc >= 1.5.0 for /plugin/ syntax)
+-# dtbo-$(CONFIG_OLSON_DTB) += ...
+-# dtbo-$(CONFIG_ASTRO_DTB) += ...
+-# dtbo-$(CONFIG_RACERL_DTB) += ...
++# Motorola Device Trees
++dtbo-$(CONFIG_OLSON_DTB) += \
++		sdm710-olson-dvt3c-overlay.dtbo \
++		sdm710-olson-dvt3-overlay.dtbo \
++		sdm670-olson-dvt2-overlay.dtbo \
++		sdm710-olson-dvt1-overlay.dtbo \
++		sdm710-monmouth-evt1-overlay.dtbo
++
++dtbo-$(CONFIG_ASTRO_DTB) += \
++		sdm710-astro-evb-overlay.dtbo \
++		sdm710-astro-dvt1a-overlay.dtbo
++
++dtbo-$(CONFIG_RACERL_DTB) += \
++		sdm710-racerl-evt1-overlay.dtbo \
++		sdm710-racerl-evt2-overlay.dtbo
+ 
+ sdm710-monmouth-evt1-overlay.dtbo-base := sdm710-moto-base.dtb
+ sdm710-olson-dvt1-overlay.dtbo-base := sdm710-moto-base.dtb
+diff --git a/fs/exec.c b/fs/exec.c
+index 7a38c4c1..96083335 100644
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -1672,6 +1672,16 @@ static int exec_binprm(struct linux_binprm *bprm)
+ 	return ret;
+ }
+ 
++#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
++/* KernelSU manual hook; the prototypes must match KernelSU/kernel exactly */
++extern bool ksu_execveat_hook __read_mostly;
++extern int ksu_handle_execveat_ksud(int *fd, struct filename **filename_ptr,
++				    struct user_arg_ptr *argv,
++				    struct user_arg_ptr *envp, int *flags);
++extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
++					void *argv, void *envp, int *flags);
++#endif
++
+ /*
+  * sys_execve() executes a new program.
+  */
+@@ -1689,6 +1699,18 @@ static int do_execveat_common(int fd, struct filename *filename,
+ 	if (IS_ERR(filename))
+ 		return PTR_ERR(filename);
+ 
++#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
++	/*
++	 * KernelSU: every execve/execveat, native and compat, ends up here.
++	 * ksud part: only until zygote has started (ksu_execveat_hook).
++	 * su-compat part: redirects /system/bin/su for allowed uids; it takes
++	 * no argv/envp, so NULL is passed on purpose.
++	 */
++	if (unlikely(ksu_execveat_hook))
++		ksu_handle_execveat_ksud(&fd, &filename, &argv, &envp, &flags);
++	ksu_handle_execveat_sucompat(&fd, &filename, NULL, NULL, &flags);
++#endif
++
+ 	/*
+ 	 * We move the actual failure in case of RLIMIT_NPROC excess from
+ 	 * set*uid() to execve() because too many poorly written programs
+@@ -1901,21 +1923,11 @@ void set_dumpable(struct mm_struct *mm, int value)
+ 	} while (cmpxchg(&mm->flags, old, new) != old);
+ }
+ 
+-#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
+-__attribute__((hot))
+-extern int ksu_handle_execve_sucompat(int *fd, const char __user **filename_user,
+-			       void *__never_use_argv, void *__never_use_envp,
+-			       int *__never_use_flags);
+-#endif
+-
+ SYSCALL_DEFINE3(execve,
+ 		const char __user *, filename,
+ 		const char __user *const __user *, argv,
+ 		const char __user *const __user *, envp)
+ {
+-#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
+-	ksu_handle_execve_sucompat((int *)AT_FDCWD, &filename, NULL, NULL, NULL);
+-#endif
+ 	return do_execve(getname(filename), argv, envp);
+ }
+ 
+@@ -1937,9 +1949,6 @@ COMPAT_SYSCALL_DEFINE3(execve, const char __user *, filename,
+ 	const compat_uptr_t __user *, argv,
+ 	const compat_uptr_t __user *, envp)
+ {
+-#if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK) // 32-bit su and 32-on-64 support
+-	ksu_handle_execve_sucompat((int *)AT_FDCWD, &filename, NULL, NULL, NULL);
+-#endif
+ 	return compat_do_execve(getname(filename), argv, envp);
+ }
+ 
+diff --git a/fs/read_write.c b/fs/read_write.c
+index f04657f5..86e0bc69 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -584,15 +584,14 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+ 
+ #if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
+ extern bool ksu_vfs_read_hook __read_mostly;
+-extern int ksu_handle_sys_read(unsigned int fd, char __user **buf_ptr,
+-			size_t *count_ptr);
++extern void ksu_handle_sys_read(unsigned int fd);
+ #endif
+ 
+ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ {
+ #if defined(CONFIG_KSU) && !defined(CONFIG_KSU_KPROBES_HOOK)
+ 	if (unlikely(ksu_vfs_read_hook))
+-		ksu_handle_sys_read(fd, &buf, &count);
++		ksu_handle_sys_read(fd);
+ #endif
+ 	
+ 	struct fd f = fdget_pos(fd);
+diff --git a/include/linux/seccomp.h b/include/linux/seccomp.h
+index 0fe69924..8cbce856 100644
+--- a/include/linux/seccomp.h
++++ b/include/linux/seccomp.h
+@@ -26,7 +26,15 @@ struct seccomp_filter;
+  */
+ struct seccomp {
+ 	int mode;
++#ifndef __GENKSYMS__
++	/*
++	 * Added for KernelSU-Next (it clears it when escaping seccomp).  It fits
++	 * in the padding between 'mode' and 'filter', so sizeof(struct seccomp)
++	 * and every offset in task_struct are unchanged.  Hidden from genksyms so
++	 * the modversions CRCs still match the vendor's prebuilt modules.
++	 */
+ 	atomic_t filter_count;
++#endif
+ 	struct seccomp_filter *filter;
+ };
+ 
+diff --git a/init/Kconfig b/init/Kconfig
+index 6b5e69a3..601c87d7 100644
+--- a/init/Kconfig
++++ b/init/Kconfig
+@@ -1685,7 +1685,9 @@ config KALLSYMS_ABSOLUTE_PERCPU
+ config KALLSYMS_BASE_RELATIVE
+ 	bool
+ 	depends on KALLSYMS
+-	default !IA64 && !(TILE && 64BIT)
++	# arm64 is excluded: ld.lld emits _text and friends as absolute symbols,
++	# which scripts/kallsyms rejects in relative mode.
++	default !IA64 && !(TILE && 64BIT) && !ARM64
+ 	help
+ 	  Instead of emitting them as absolute values in the native word size,
+ 	  emit the symbol references in the kallsyms table as 32-bit entries,
+diff --git a/scripts/link-vmlinux.sh b/scripts/link-vmlinux.sh
+index 99df4b81..627af8a1 100644
+--- a/scripts/link-vmlinux.sh
++++ b/scripts/link-vmlinux.sh
+@@ -191,10 +191,9 @@ kallsyms()
+ 		kallsymopt="${kallsymopt} --absolute-percpu"
+ 	fi
+ 
+-	# CONFIG_KALLSYMS_BASE_RELATIVE disabled: LLD does not use PIE linking
+-	# if [ -n "${CONFIG_KALLSYMS_BASE_RELATIVE}" ]; then
+-	# 	kallsymopt="${kallsymopt} --base-relative"
+-	# fi
++	if [ -n "${CONFIG_KALLSYMS_BASE_RELATIVE}" ]; then
++		kallsymopt="${kallsymopt} --base-relative"
++	fi
+ 
+ 	local aflags="${KBUILD_AFLAGS} ${KBUILD_AFLAGS_KERNEL}               \
+ 		      ${NOSTDINC_FLAGS} ${LINUXINCLUDE} ${KBUILD_CPPFLAGS}"
+diff --git a/security/selinux/hooks.c b/security/selinux/hooks.c
+index 10f96977..ddf578b4 100644
+--- a/security/selinux/hooks.c
++++ b/security/selinux/hooks.c
+@@ -99,7 +99,12 @@
+ static atomic_t selinux_secmark_refcount = ATOMIC_INIT(0);
+ 
+ #ifdef CONFIG_SECURITY_SELINUX_DEVELOP
+-int selinux_enforcing __aligned(0x1000) __attribute__((section(".bss_rtic")));
++/*
++ * Originally placed in the RTIC-only ".bss_rtic" section.  RTIC is not enabled
++ * here and ld.lld puts that orphan section inside the read-only .rodata range,
++ * so the first write (init setting enforcing) faulted.  Keep it in plain .bss.
++ */
++int selinux_enforcing __aligned(0x1000);
+ 
+ static int __init enforcing_setup(char *str)
+ {
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index b96d4466..07c8f532 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -79,7 +79,9 @@ static DEFINE_RWLOCK(policy_rwlock);
+ 
+ static struct sidtab sidtab;
+ struct policydb policydb;
+-int ss_initialized __aligned(0x1000) __attribute__((section(".bss_rtic")));
++/* Was in the RTIC-only ".bss_rtic" section; ld.lld places that orphan section
++ * inside read-only .rodata, so writing it faulted.  Keep it in plain .bss. */
++int ss_initialized __aligned(0x1000);
+ /*
+  * The largest sequence number that has been used when
+  * providing an access decision to the access vector cache.
+@@ -88,6 +90,27 @@ int ss_initialized __aligned(0x1000) __attribute__((section(".bss_rtic")));
+  */
+ static u32 latest_granting;
+ 
++/*
++ * KernelSU patches the live policydb in place and then flushes the AVC.
++ * avc_ss_reset(seqno) raises avc_cache.latest_notif to seqno, while
++ * avc_insert() rejects every entry whose avd->seqno (== latest_granting) is
++ * lower than latest_notif and prints "SELinux: avc:  seqno N < latest_notif M"
++ * for each rejected entry.  A seqno that is not backed by latest_granting
++ * therefore disables the AVC cache for good and floods the log, so KernelSU
++ * has to advance the policy's own counter, exactly like a policy reload does.
++ */
++u32 ksu_selinux_bump_seqno(void)
++{
++	unsigned long flags;
++	u32 seqno;
++
++	write_lock_irqsave(&policy_rwlock, flags);
++	seqno = ++latest_granting;
++	write_unlock_irqrestore(&policy_rwlock, flags);
++
++	return seqno;
++}
++
+ /* Forward declaration. */
+ static int context_struct_to_string(struct context *context, char **scontext,
+ 				    u32 *scontext_len);

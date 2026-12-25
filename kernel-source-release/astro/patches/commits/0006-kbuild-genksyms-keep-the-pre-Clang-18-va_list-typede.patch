@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Astro Kernel Builder <build@astro.local>
+Date: Sat, 19 Dec 2026 06:44:11 -0500
+Subject: [PATCH 6/8] kbuild: genksyms: keep the pre-Clang-18 va_list typedef
+ order
+
+genksyms (4.9) cannot parse __builtin_va_list. How "va_list" is registered
+depends on the order of the two typedefs in the compiler's <stdarg.h>:
+GCC and Clang <= 17 declare va_list first, Clang >= 18 declares
+__gnuc_va_list first. With the Clang 18 order the CRC of every exported
+function that takes a va_list changes (vsnprintf, vscnprintf, vsprintf,
+vprintk, seq_vprintf, ...), so prebuilt vendor modules built with Clang 10
+(stock Motorola kernel) are refused: "wlan: disagrees about version of
+symbol vsnprintf", and mmi_annotate/mmi_info never load.
+
+Preprocess with a tiny genksyms-only <stdarg.h> that reproduces the old order
+(added with -I, only in cmd_gensymtypes_c). The real compile is untouched, so
+the generated code is identical; only the CRCs of va_list-taking exports change.
+
+Verified offline on lib/vsprintf.c: vsnprintf 0xe772589a -> 0x99195078,
+snprintf/sprintf/scnprintf unchanged.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01B3vZ1tYFNa5oV6RmuysAPt
+---
+ scripts/Makefile.build           |  7 ++++-
+ scripts/genksyms/compat/stdarg.h | 44 ++++++++++++++++++++++++++++++++
+ 2 files changed, 50 insertions(+), 1 deletion(-)
+ create mode 100644 scripts/genksyms/compat/stdarg.h
+
+diff --git a/scripts/Makefile.build b/scripts/Makefile.build
+index d65dc531..2a54ae23 100644
+--- a/scripts/Makefile.build
++++ b/scripts/Makefile.build
+@@ -164,9 +164,14 @@ cmd_cpp_i_c       = $(CPP) $(c_flags) -o $@ $<
+ $(obj)/%.i: $(src)/%.c FORCE
+ 	$(call if_changed_dep,cpp_i_c)
+ 
++# genksyms only: <stdarg.h> that keeps the typedef order of GCC/Clang<=17,
++# so CRCs of va_list-taking exports match modules built by older compilers.
++# Not used for the real compile (see scripts/genksyms/compat/stdarg.h).
++genksyms_compat := -I$(srctree)/scripts/genksyms/compat
++
+ # These mirror gensymtypes_S and co below, keep them in synch.
+ cmd_gensymtypes_c =                                                         \
+-    $(CPP) -D__GENKSYMS__ $(c_flags) $< |                                   \
++    $(CPP) -D__GENKSYMS__ $(c_flags) $(genksyms_compat) $< |                \
+     $(GENKSYMS) $(if $(1), -T $(2))                                         \
+      $(patsubst y,-s _,$(CONFIG_HAVE_UNDERSCORE_SYMBOL_PREFIX))             \
+      $(if $(KBUILD_PRESERVE),-p)                                            \
+diff --git a/scripts/genksyms/compat/stdarg.h b/scripts/genksyms/compat/stdarg.h
+new file mode 100644
+index 00000000..1b0623f2
+--- /dev/null
++++ b/scripts/genksyms/compat/stdarg.h
+@@ -0,0 +1,44 @@
++/*
++ * genksyms-only replacement for the compiler's <stdarg.h>.
++ *
++ * This header is put on the include path ONLY when a source file is
++ * preprocessed for genksyms (see cmd_gensymtypes_c in scripts/Makefile.build).
++ * The real compiler invocation never sees it, so the generated code is
++ * exactly the same as without it.
++ *
++ * Why it exists
++ * -------------
++ * genksyms (4.9) does not know __builtin_va_list. How "va_list" ends up in
++ * its symbol table depends on the ORDER of the two typedefs in the
++ * compiler's <stdarg.h>:
++ *
++ *   GCC and Clang <= 17 : typedef __builtin_va_list va_list;       (first)
++ *                         typedef __builtin_va_list __gnuc_va_list; (last)
++ *   Clang >= 18         : typedef __builtin_va_list __gnuc_va_list; (first)
++ *                         typedef __builtin_va_list va_list;       (last)
++ *
++ * With the Clang >= 18 order the CRC of every exported function taking a
++ * va_list (vsnprintf, vscnprintf, vsprintf, vprintk, seq_vprintf, ...) is
++ * different, so vendor modules built with an older compiler (the stock
++ * Motorola kernel uses Clang 10) are refused with
++ * "disagrees about version of symbol vsnprintf".
++ *
++ * This file reproduces the older order. Nothing else is changed.
++ */
++#ifndef _GENKSYMS_COMPAT_STDARG_H
++#define _GENKSYMS_COMPAT_STDARG_H
++
++typedef __builtin_va_list va_list;
++
++#define va_start(ap, param)	__builtin_va_start(ap, param)
++#define va_end(ap)		__builtin_va_end(ap)
++#define va_arg(ap, type)	__builtin_va_arg(ap, type)
++#define __va_copy(d, s)		__builtin_va_copy(d, s)
++#define va_copy(dest, src)	__builtin_va_copy(dest, src)
++
++#ifndef __GNUC_VA_LIST
++#define __GNUC_VA_LIST 1
++typedef __builtin_va_list __gnuc_va_list;
++#endif
++
++#endif /* _GENKSYMS_COMPAT_STDARG_H */
